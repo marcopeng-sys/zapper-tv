@@ -65,13 +65,22 @@ public final class PlayerActivity extends Activity implements SurfaceHolder.Call
     private AtomicBoolean qualityCancellation;private long qualitySequence,lastStarAt,lastPoundAt,lastZapAt,lastPageAt;
     private long stateRevision;private boolean stateTransient,buffering;private String transientUnderlying;private long transientGeneration;
     private AlertDialog menuDialog;
-    private MediaPlayer player;
+    private PlaybackJob player;
+    private PlaybackClient worker;
     private PlaybackJob activeJob;
     private final ThreadPoolExecutor prepareWorkers=new ThreadPoolExecutor(2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
-    private final ThreadPoolExecutor controlWorkers=new ThreadPoolExecutor(2,2,15,TimeUnit.SECONDS,new LinkedBlockingQueue<>());
-    private final Semaphore nativeSlots=new Semaphore(3);
-    private final Object surfaceLock=new Object();
-    private PlaybackJob surfaceOwner;
+    private static final long STALL_MS=20000,RELEASE_WAIT_MS=12000,POSITION_TICK_MS=2500;
+    private static final int MAX_RECOVERY=2;
+    
+    private long recoveryEpoch,bufferEvidenceAt,lastPosition=-1;
+    private int recoveryAttempts;
+    private RecoveryTicket recoveryTicket;
+    private final Runnable stallTick=this::checkStall;
+    private final class RecoveryTicket {
+        final long epoch,notBefore,releaseDeadline;final PlaybackJob previous;
+        final HlsQuality.Mode mode;final int attempt;final String identity;
+        RecoveryTicket(long e,PlaybackJob p,int a,long now){epoch=e;previous=p;mode=p.mode;attempt=a;identity=p.item.identity();notBefore=now+(a==1?2000:5000);releaseDeadline=now+RELEASE_WAIT_MS;}
+    }
     private boolean overlayMode;
     private int safePercent=3;
     private AlertDialog fitDialog,timeoutDialog;
@@ -80,7 +89,7 @@ public final class PlayerActivity extends Activity implements SurfaceHolder.Call
     private int starts,videoWidth,videoHeight,activeIndex=-1;
     private long generation;
     @Override public void onCreate(Bundle b){
-        super.onCreate(b);prepareWorkers.allowCoreThreadTimeOut(true);controlWorkers.allowCoreThreadTimeOut(true);qualityWorker.allowCoreThreadTimeOut(true);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        super.onCreate(b);worker=PlaybackClient.get(this);prepareWorkers.allowCoreThreadTimeOut(true);qualityWorker.allowCoreThreadTimeOut(true);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         resumeEnabled=getPreferences(MODE_PRIVATE).getBoolean("resume-last-enabled",true);
         badgeEnabled=getPreferences(MODE_PRIVATE).getBoolean("channel-badge-enabled",true);
         captionPreference=getPreferences(MODE_PRIVATE).getString("caption-language","off");
@@ -132,8 +141,9 @@ panel.addView(list,new LinearLayout.LayoutParams(-1,0,1));root.addView(panel,new
     private boolean actionableStatus(String previous,long previousGeneration){
         if(previous==null||generation!=previousGeneration)return false;
         if(previous.startsWith("Buffering"))return buffering;
+        if(previous.startsWith("Reconnecting"))return recoveryTicket!=null;
         if(previous.startsWith("Opening")||previous.startsWith("Waiting"))return !rendered&&(activeJob!=null||pendingOpen);
-        if(previous.startsWith("Playback timeout")||previous.startsWith("Cannot play")||previous.startsWith("Cannot open")||previous.startsWith("Cannot start"))return activeJob==null&&current!=null;
+        if(previous.startsWith("Previous player did not release")||previous.startsWith("Playback stalled")||previous.startsWith("Playback timeout")||previous.startsWith("Cannot play")||previous.startsWith("Cannot open")||previous.startsWith("Cannot start"))return activeJob==null&&current!=null;
         return false;
     }
     private void transientState(String s){
@@ -352,132 +362,165 @@ panel.addView(list,new LinearLayout.LayoutParams(-1,0,1));root.addView(panel,new
         if(index<0||index>=entries.size())return;selectEntry(entries.get(index),index);
     }
     private void selectEntry(Playlist.Entry entry,int index){
-        cancelQualityCheck();resumeSequence++;resumePending=false;current=entry;activeIndex=index;starts++;pendingOpen=true;
+        cancelRecovery(true);cancelQualityCheck();resumeSequence++;resumePending=false;current=entry;activeIndex=index;starts++;pendingOpen=true;
         renderVisible();
         if(surfaceReady)openCurrent();else setState("Waiting for video surface…");
     }
     private boolean active(PlaybackJob job){return !destroyed&&activeJob==job&&generation==job.token&&!job.canceled.get();}
+    private void stopStallWatch(){ui.removeCallbacks(stallTick);bufferEvidenceAt=0;lastPosition=-1;}
+    private void cancelRecovery(boolean resetAttempts){
+        recoveryEpoch++;recoveryTicket=null;stopStallWatch();if(resetAttempts)recoveryAttempts=0;
+    }
+    private void onPlaybackBuffering(PlaybackJob job,boolean began){
+        if(!active(job))return;
+        if(began){
+            if(!buffering){buffering=true;bufferEvidenceAt=SystemClock.elapsedRealtime();lastPosition=-1;}
+            setState("Buffering · "+job.item.title);
+            if(rendered&&!paused&&foreground&&Playlist.allowedHttps(job.item.uri)){ui.removeCallbacks(stallTick);ui.post(stallTick);}
+        }else{buffering=false;stopStallWatch();if(prepared&&!paused&&rendered&&state.getText().toString().startsWith("Buffering"))hideState();}
+    }
+    private void checkStall(){
+        PlaybackJob job=activeJob;if(job==null||!active(job)||!rendered||!buffering||paused||!foreground||!Playlist.allowedHttps(job.item.uri)){stopStallWatch();return;}
+        long now=SystemClock.elapsedRealtime();
+        if(bufferEvidenceAt==0)bufferEvidenceAt=now;
+        if(now-bufferEvidenceAt>=STALL_MS){scheduleRecovery(job,"Playback stalled");return;}
+        // Single-flight IPC; if native position blocks, the main UI and worker termination channel remain responsive.
+        if(!job.positionPending){job.positionPending=true;job.positionEpoch=recoveryEpoch;worker.command(job.remoteId,PlaybackProtocol.POSITION,null);}
+        ui.postDelayed(stallTick,POSITION_TICK_MS);
+    }
+    private void scheduleRecovery(PlaybackJob job,String reason){
+        if(!active(job)||!foreground||paused||!Playlist.allowedHttps(job.item.uri)){return;}
+        if(recoveryAttempts>=MAX_RECOVERY){job.markFailureFinal(reason+" · retry limit reached",true);return;}
+        stopStallWatch();int attempt=++recoveryAttempts;long now=SystemClock.elapsedRealtime();
+        RecoveryTicket t=new RecoveryTicket(++recoveryEpoch,job,attempt,now);recoveryTicket=t;
+        releasePlayer();setState("Reconnecting "+attempt+"/"+MAX_RECOVERY+" · waiting for previous player");continueRecovery(t);
+    }
+    private void continueRecovery(RecoveryTicket t){
+        if(destroyed||!foreground||!surfaceReady||recoveryTicket!=t||recoveryEpoch!=t.epoch||current==null||!current.identity().equals(t.identity))return;
+        long now=SystemClock.elapsedRealtime();
+        if(t.previous.releaseComplete&&!t.previous.releaseSucceeded||now>=t.releaseDeadline&&!t.previous.releaseSucceeded){
+            recoveryTicket=null;recoveryEpoch++;markChannelFailure(current,"Previous player did not release · reopen app",true);return;
+        }
+        if(t.previous.releaseSucceeded&&now>=t.notBefore){
+            recoveryTicket=null;starts++;openCurrent(null,t.mode,true);setState((t.previous.nativeReleased?"Reconnecting ":"Playback worker restarted · reconnecting ")+t.attempt+"/"+MAX_RECOVERY+" · "+current.title);return;
+        }
+        long seconds=Math.max(1,(Math.max(t.notBefore,now+1000)-now+999)/1000);
+        if(t.previous.releaseSucceeded)setState("Reconnecting "+t.attempt+"/"+MAX_RECOVERY+" · "+seconds+"s");
+        ui.postDelayed(()->continueRecovery(t),250);
+    }
+    private void markChannelFailure(Playlist.Entry item,String message,boolean timeout){
+        AvailabilityState a=availabilityFor(item.uri);a.playbackError(System.currentTimeMillis(),timeout);blockResumeOnFailure(item);
+        setState(message+" · OK to retry");renderVisible();refreshSummary();
+        ui.postDelayed(()->{if(!destroyed){renderVisible();refreshSummary();}},AvailabilityState.GRAY_TTL+50);
+    }
     private void openCurrent(){openCurrent(null);}
-    private void openCurrent(HlsQuality.Choice chosen){
+    private void openCurrent(HlsQuality.Choice chosen){openCurrent(chosen,qualityMode,false);}
+    private void openCurrent(HlsQuality.Choice chosen,HlsQuality.Mode mode,boolean recovering){
         cancelQualityCheck();if(current==null||!surfaceReady||destroyed)return;
         pendingOpen=false;releasePlayer();final long token=++generation;
-        prepared=false;rendered=false;paused=false;buffering=false;videoWidth=videoHeight=0;activeQualityLabel=qualityMode==HlsQuality.Mode.AUTO?"Auto":"Checking offered HLS variants";setState("Opening: "+current.title);
-        PlaybackJob job=new PlaybackJob(token,current,surface.getHolder(),chosen);
+        prepared=false;rendered=false;paused=false;buffering=false;videoWidth=videoHeight=0;activeQualityLabel=mode==HlsQuality.Mode.AUTO?"Auto":"Checking offered HLS variants";setState("Opening: "+current.title);
+        PlaybackJob job=new PlaybackJob(token,current,surface.getHolder(),chosen,mode,recovering);
         activeJob=job;prepareWorkers.getQueue().clear();prepareWorkers.execute(job);job.armDeadline();
     }
-    private final class PlaybackJob implements Runnable{
-        final long token;final Playlist.Entry item;final SurfaceHolder holder;final HlsQuality.Mode mode;final HlsQuality.Choice forcedChoice;volatile HlsQuality.Choice resolvedChoice;
-        final AtomicBoolean canceled=new AtomicBoolean(),releaseScheduled=new AtomicBoolean();
-        final Object apiLock=new Object();volatile boolean setupDone;boolean permit;
-        MediaPlayer mp;long deadlineEpoch;volatile float appliedVolume=Float.NaN;
+    private final class PlaybackJob implements Runnable,PlaybackClient.Listener{
+        final long token,remoteId;final Playlist.Entry item;final SurfaceHolder holder;volatile HlsQuality.Mode mode;final HlsQuality.Choice forcedChoice;volatile HlsQuality.Choice resolvedChoice;
+        final AtomicBoolean canceled=new AtomicBoolean();
+        final boolean recovering;
+        volatile boolean releaseComplete,releaseSucceeded,nativeReleased,setupDone,submitted;
+        boolean positionPending;long positionEpoch,deadlineEpoch;volatile float appliedVolume=Float.NaN;
         final AtomicLong captionEpoch=new AtomicLong();
         final AtomicBoolean captionScanRunning=new AtomicBoolean();
         volatile List<CaptionSupport.Track> captionTracks=Collections.emptyList();
         volatile CaptionSupport.Track selectedCaption;
         volatile boolean captionMenuRequested;
-        boolean captionInitialized;
+        boolean captionInitialized,captionAnnounce,volumeAnnounce;
         int nativeCaptionIndex=-1;
-        PlaybackJob(long t,Playlist.Entry i,SurfaceHolder h,HlsQuality.Choice chosen){token=t;item=i;holder=h;mode=qualityMode;forcedChoice=chosen;}
-        void cancel(){canceled.set(true);if(setupDone)scheduleRelease();}
-        void scheduleRelease(){
-            if(!releaseScheduled.compareAndSet(false,true))return;
-            controlWorkers.execute(()->{synchronized(apiLock){try{if(mp!=null){synchronized(surfaceLock){if(surfaceOwner==this){try{mp.setDisplay(null);}catch(Exception ignored){}surfaceOwner=null;}}mp.release();}}catch(Exception ignored){}finally{if(permit){nativeSlots.release();permit=false;}}}});
-        }
+        PlaybackJob(long t,Playlist.Entry i,SurfaceHolder h,HlsQuality.Choice chosen,HlsQuality.Mode qm,boolean rec){token=t;remoteId=worker.newId();item=i;holder=h;mode=qm;forcedChoice=chosen;recovering=rec;}
+        void cancel(){if(!canceled.compareAndSet(false,true))return;if(submitted)worker.close(remoteId);else retired(true,true);}
+        @Override public void retired(boolean confirmed,boolean nativeRelease){nativeReleased=nativeRelease;releaseSucceeded=confirmed;releaseComplete=true;positionPending=false;}
+        @Override public void disconnected(String reason){if(active(this)){if(rendered&&foreground&&!paused&&Playlist.allowedHttps(item.uri))scheduleRecovery(this,reason);else markFailureFinal(reason,false);}}
         void armDeadline(){
             long deadline=++deadlineEpoch;
             ui.postDelayed(()->{if(active(this)&&deadlineEpoch==deadline&&!rendered&&!paused)markFailure("Playback timeout ("+firstFrameSeconds+"s)",true);},firstFrameSeconds*1000L);
         }
         void markFailure(String message,boolean timeout){
             if(!active(this))return;
-            AvailabilityState a=availabilityFor(item.uri);a.playbackError(System.currentTimeMillis(),timeout);blockResumeOnFailure(item);
-            releasePlayer();setState(message+" · OK to retry");renderVisible();refreshSummary();
-            ui.postDelayed(()->{if(!destroyed){renderVisible();refreshSummary();}},AvailabilityState.GRAY_TTL+50);
+            if(recovering&&foreground&&!paused&&Playlist.allowedHttps(item.uri)&&recoveryAttempts<MAX_RECOVERY){scheduleRecovery(this,message);return;}
+            markFailureFinal(message,timeout);
         }
-        void fail(String message){ui.post(()->markFailure(message,false));}
+        void markFailureFinal(String message,boolean timeout){
+            if(!active(this))return;cancelRecovery(false);releasePlayer();markChannelFailure(item,message,timeout);
+        }
         void scanCaptionTracks(boolean openMenu){
             if(openMenu)captionMenuRequested=true;
-            if(!captionScanRunning.compareAndSet(false,true))return;
-            controlWorkers.execute(()->{
-                try{synchronized(apiLock){if(!canceled.get()&&mp!=null)captionTracks=CaptionSupport.tracks(mp.getTrackInfo());}}
-                catch(Exception ignored){captionTracks=Collections.emptyList();}
-                finally{captionScanRunning.set(false);ui.post(()->{if(!active(this))return;
-                    if(!captionInitialized){captionInitialized=true;chooseCaption(CaptionSupport.preferred(captionTracks,captionPreference),false);}
-                    if(captionMenuRequested){captionMenuRequested=false;showCaptionMenu(this);}
-                });}
-            });
+            if(!captionScanRunning.compareAndSet(false,true))return;worker.command(remoteId,PlaybackProtocol.TRACKS,null);
         }
         void chooseCaption(CaptionSupport.Track desired,boolean announce){
-            final long epoch=captionEpoch.incrementAndGet();selectedCaption=null;clearCaption();
+            final long epoch=captionEpoch.incrementAndGet();selectedCaption=desired;captionAnnounce=announce;clearCaption();
             if(desired==null&&captionTracks.isEmpty()&&nativeCaptionIndex<0){if(announce)transientState(captionPreference.equals("off")?"Subtitles off":"Requested source caption not available");return;}
-            controlWorkers.execute(()->{synchronized(apiLock){
-                if(canceled.get()||mp==null||captionEpoch.get()!=epoch)return;
-                try{
-                    if(nativeCaptionIndex>=0){try{mp.deselectTrack(nativeCaptionIndex);}catch(Exception ignored){}nativeCaptionIndex=-1;}
-                    for(int type:new int[]{MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT,MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE})try{int selected=mp.getSelectedTrack(type);if(selected>=0)mp.deselectTrack(selected);}catch(Exception ignored){}
-                    if(desired!=null&&desired.supported){selectedCaption=desired;mp.selectTrack(desired.index);nativeCaptionIndex=desired.index;}
-                    if(announce)ui.post(()->{if(active(this)&&captionEpoch.get()==epoch)transientState(desired==null?(captionPreference.equals("off")?"Subtitles off":"Requested source caption not available"):"Source subtitles · "+desired.languageName());});
-                }catch(Exception e){selectedCaption=null;nativeCaptionIndex=-1;ui.post(()->{if(active(this)&&captionEpoch.get()==epoch){clearCaption();if(announce)transientState("Source subtitle track unavailable");}});}
-            }});
+            Bundle b=new Bundle();b.putLong("epoch",epoch);b.putInt("index",desired==null?-1:desired.index);b.putInt("type",desired==null?0:desired.type);b.putString("mime",desired==null?"":desired.mime);worker.command(remoteId,PlaybackProtocol.SELECT_CAPTION,b);
         }
         @Override public void run(){
             try{
                 HlsQuality.Choice choice=forcedChoice!=null?forcedChoice:HlsQuality.resolve(item.uri,mode,canceled);resolvedChoice=choice;
                 if(canceled.get())return;
-                ui.post(()->{if(active(this)){activeQualityLabel=choice.label;setState("Opening: "+item.title+" · "+activeQualityLabel);}});
-                while(!canceled.get()&&!permit)permit=nativeSlots.tryAcquire(100,TimeUnit.MILLISECONDS);
-                if(canceled.get())return;
-                MediaPlayer p=new MediaPlayer();mp=p;
-                p.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build());
-                
-                p.setOnTimedTextListener((m,text)->{CaptionSupport.Track selected=selectedCaption;long epoch=captionEpoch.get();String value=text==null?"":text.getText();ui.post(()->{if(selected!=null&&selected==selectedCaption&&selected.type==MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT)showCaption(this,epoch,value,15000);});});
-                if(Build.VERSION.SDK_INT>=28)p.setOnSubtitleDataListener((m,data)->{
-                    CaptionSupport.Track selected=selectedCaption;long epoch=captionEpoch.get();
-                    if(selected==null||selected.index!=data.getTrackIndex()||!"text/vtt".equals(selected.mime))return;
-                    String value=CaptionSupport.webVtt(data.getData());long duration=data.getDurationUs()/1000;
-                    controlWorkers.execute(()->{synchronized(apiLock){if(canceled.get()||captionEpoch.get()!=epoch)return;long delay=0;
-                        try{long delta=data.getStartTimeUs()/1000-m.getCurrentPosition();if(delta>0&&delta<5000)delay=delta;}catch(Exception ignored){}
-                        ui.postDelayed(()->showCaption(this,epoch,value,duration),delay);
-                    }});
-                },ui);
-                p.setOnPreparedListener(m->controlWorkers.execute(()->{synchronized(apiLock){
-                    if(canceled.get())return;
-                    try{int w=m.getVideoWidth(),h=m.getVideoHeight();
-                        synchronized(surfaceLock){
-                            if(canceled.get())return;
-                            if(surfaceOwner!=null&&surfaceOwner!=this){try{surfaceOwner.mp.setDisplay(null);}catch(Exception ignored){}surfaceOwner=null;}
-                            m.setDisplay(holder);m.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT);m.setScreenOnWhilePlaying(true);surfaceOwner=this;
-                        }
-                        if(canceled.get())return;try{float gain=appMuted?0f:1f;m.setVolume(gain,gain);appliedVolume=gain;}catch(Exception ignored){appliedVolume=Float.NaN;}m.start();
-                        ui.post(()->{if(active(this)){player=m;prepared=true;videoWidth=w;videoHeight=h;if(appliedVolume!=(appMuted?0f:1f))applyAppVolume(appMuted,false);layoutVideo();if(rendered)transientState(forcedChoice!=null?"Applied "+activeQualityLabel+" · actual "+w+"×"+h:item.title+" · "+w+"×"+h+" · "+activeQualityLabel);else setState("Waiting for picture · "+item.title);}});
-                    }catch(Exception e){fail("Cannot start this item");}
-                }}));
-                p.setOnVideoSizeChangedListener((m,w,h)->ui.post(()->{if(active(this)){videoWidth=w;videoHeight=h;layoutVideo();}}));
-                p.setOnInfoListener((m,what,extra)->{ui.post(()->{if(!active(this))return;if(what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START){rendered=true;deadlineEpoch++;if(!captionInitialized)scanCaptionTracks(false);AvailabilityState a=availabilityFor(item.uri);a.playbackSuccess();rememberRendered(item);renderVisible();refreshSummary();updateBadge();startRx();transientState((forcedChoice!=null?"Applied "+activeQualityLabel+" · actual "+videoWidth+"×"+videoHeight:item.title+" · "+videoWidth+"×"+videoHeight+" · "+activeQualityLabel));}else if(what==MediaPlayer.MEDIA_INFO_BUFFERING_START){buffering=true;setState("Buffering · "+item.title);}else if(what==MediaPlayer.MEDIA_INFO_BUFFERING_END){buffering=false;if(prepared&&!paused&&rendered&&state.getText().toString().startsWith("Buffering"))hideState();}});return true;});
-                p.setOnErrorListener((m,what,extra)->{fail("Cannot play this item · "+what+"/"+extra);return true;});
-                p.setOnCompletionListener(m->ui.post(()->{if(active(this)){paused=true;clearCaption();stopRx();setState("Playback ended · OK to replay");}}));
-                if(item.sample){try(AssetFileDescriptor a=getAssets().openFd(item.uri)){p.setDataSource(a.getFileDescriptor(),a.getStartOffset(),a.getLength());}p.setLooping(true);}
-                else if(item.uri.startsWith("content://"))p.setDataSource(PlayerActivity.this,Uri.parse(item.uri));
-                else if(Playlist.allowedHttps(choice.url))p.setDataSource(choice.url);
-                else throw new IOException("Unsupported URI");
-                if(!canceled.get())p.prepareAsync();
-            }catch(Exception e){if(!canceled.get())fail("Cannot open this item");}
-            finally{setupDone=true;if(canceled.get())scheduleRelease();}
+                ui.post(()->{if(!active(this))return;
+                    activeQualityLabel=choice.label;setState("Opening: "+item.title+" · "+activeQualityLabel);submitted=true;
+                    worker.open(remoteId,this,item.sample?null:choice.url,item.sample?item.uri:null,holder.getSurface(),appMuted?0f:1f);
+                });
+            }catch(Exception e){ui.post(()->markFailure("Cannot open this item",false));}
+            finally{setupDone=true;}
         }
-        void applyAppVolume(boolean muted,boolean announce){
-            controlWorkers.execute(()->{synchronized(apiLock){
-                if(canceled.get()||mp==null)return;try{float gain=appMuted?0f:1f;mp.setVolume(gain,gain);appliedVolume=gain;ui.post(()->{if(active(this)){updateBadge();}});}
-                catch(Exception e){appliedVolume=Float.NaN;ui.post(()->{if(active(this)){updateBadge();if(announce)transientState("App mute unavailable on this player");}});}
-            }});
+        @Override public void event(int what,Bundle b){
+            if(!active(this))return;
+            switch(what){
+                case PlaybackProtocol.PREPARED:
+                    player=this;prepared=true;videoWidth=b.getInt("width");videoHeight=b.getInt("height");appliedVolume=b.getFloat("gain",Float.NaN);
+                    if(appliedVolume!=(appMuted?0f:1f))applyAppVolume(appMuted,false);
+                    layoutVideo();if(!rendered)setState("Waiting for picture · "+item.title);break;
+                case PlaybackProtocol.INFO:
+                    int info=b.getInt("what");
+                    if(info==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START){
+                        rendered=true;deadlineEpoch++;if(!captionInitialized)scanCaptionTracks(false);
+                        AvailabilityState a=availabilityFor(item.uri);a.playbackSuccess();rememberRendered(item);renderVisible();refreshSummary();updateBadge();startRx();if(buffering)onPlaybackBuffering(this,true);
+                        transientState(forcedChoice!=null?"Applied "+activeQualityLabel+" · actual "+videoWidth+"×"+videoHeight:item.title+" · "+videoWidth+"×"+videoHeight+" · "+activeQualityLabel);
+                    }else if(info==MediaPlayer.MEDIA_INFO_BUFFERING_START)onPlaybackBuffering(this,true);
+                    else if(info==MediaPlayer.MEDIA_INFO_BUFFERING_END)onPlaybackBuffering(this,false);break;
+                case PlaybackProtocol.SIZE:videoWidth=b.getInt("width");videoHeight=b.getInt("height");layoutVideo();break;
+                case PlaybackProtocol.ERROR:
+                    String reason=b.getString("reason","Cannot play this item");
+                    if(rendered&&foreground&&!paused&&Playlist.allowedHttps(item.uri))scheduleRecovery(this,"Playback interrupted");else markFailure(reason,false);break;
+                case PlaybackProtocol.COMPLETE:stopStallWatch();paused=true;clearCaption();stopRx();setState("Playback ended · OK to replay");break;
+                case PlaybackProtocol.VOLUME_RESULT:
+                    appliedVolume=b.getBoolean("ok")?b.getFloat("gain",Float.NaN):Float.NaN;updateBadge();if(!b.getBoolean("ok")&&volumeAnnounce)transientState("App mute unavailable on this player");
+                    if(b.getBoolean("ok")&&appliedVolume!=(appMuted?0f:1f))applyAppVolume(appMuted,false);break;
+                case PlaybackProtocol.POSITION_RESULT:
+                    positionPending=false;long p=b.getLong("position",-1);
+                    if(buffering&&foreground&&!paused&&positionEpoch==recoveryEpoch&&p>=0){if(lastPosition>=0&&p-lastPosition>=500)bufferEvidenceAt=SystemClock.elapsedRealtime();lastPosition=p;}break;
+                case PlaybackProtocol.TRACKS_RESULT:
+                    captionScanRunning.set(false);ArrayList<CaptionSupport.Track> tracks=new ArrayList<>();ArrayList<Bundle> records=b.getParcelableArrayList("tracks");
+                    if(records!=null)for(Bundle r:records)tracks.add(new CaptionSupport.Track(r.getInt("index"),r.getInt("type"),r.getString("language","und"),r.getString("mime",""),r.getBoolean("supported")));
+                    captionTracks=Collections.unmodifiableList(tracks);if(!captionInitialized){captionInitialized=true;chooseCaption(CaptionSupport.preferred(captionTracks,captionPreference),false);}
+                    if(captionMenuRequested){captionMenuRequested=false;showCaptionMenu(this);}break;
+                case PlaybackProtocol.CAPTION_SELECTED:
+                    if(b.getLong("epoch")!=captionEpoch.get())break;
+                    if(!b.getBoolean("ok")){selectedCaption=null;nativeCaptionIndex=-1;clearCaption();if(captionAnnounce)transientState("Source subtitle track unavailable");}
+                    else{nativeCaptionIndex=selectedCaption==null?-1:selectedCaption.index;if(captionAnnounce)transientState(selectedCaption==null?(captionPreference.equals("off")?"Subtitles off":"Requested source caption not available"):"Source subtitles · "+selectedCaption.languageName());}break;
+                case PlaybackProtocol.CAPTION:showCaption(this,b.getLong("epoch"),b.getString("text"),b.getLong("duration",15000));break;
+            }
         }
-        void setPaused(boolean pause){controlWorkers.execute(()->{synchronized(apiLock){if(canceled.get()||mp==null)return;try{if(pause)mp.pause();else mp.start();}catch(Exception e){fail("Cannot change playback");}}});}
+        void applyAppVolume(boolean muted,boolean announce){volumeAnnounce=announce;Bundle b=new Bundle();b.putFloat("gain",muted?0f:1f);worker.command(remoteId,PlaybackProtocol.VOLUME,b);}
+        void setPaused(boolean pause){Bundle b=new Bundle();b.putBoolean("paused",pause);worker.command(remoteId,PlaybackProtocol.PAUSE,b);}
     }
-    private void releasePlayer(){generation++;PlaybackJob old=activeJob;activeJob=null;player=null;prepared=false;rendered=false;buffering=false;stopRx();updateBadge();clearCaption();if(old!=null)old.cancel();}
-    private void togglePlay(){if(activeJob==null){if(current!=null)openCurrent();return;}if(!prepared)return;
-        paused=!paused;activeJob.setPaused(paused);if(paused){clearCaption();stopRx();}else startRx();if(paused)setState("Paused · "+current.title);else{hideState();if(!rendered)activeJob.armDeadline();}
+    private void releasePlayer(){stopStallWatch();generation++;PlaybackJob old=activeJob;activeJob=null;player=null;prepared=false;rendered=false;buffering=false;stopRx();updateBadge();clearCaption();if(old!=null)old.cancel();}
+    private void togglePlay(){
+        if(recoveryTicket!=null){cancelRecovery(false);setState("Paused · Play to retry");return;}
+        if(activeJob==null){if(current!=null){cancelRecovery(true);openCurrent();}return;}if(!prepared){cancelRecovery(false);releasePlayer();setState("Paused · Play to retry");return;}
+        paused=!paused;activeJob.setPaused(paused);if(paused){stopStallWatch();clearCaption();stopRx();}else {startRx();if(buffering)onPlaybackBuffering(activeJob,true);}if(paused)setState("Paused · "+current.title);else{hideState();if(!rendered)activeJob.armDeadline();}
     }
     @Override public void surfaceCreated(SurfaceHolder h){surfaceReady=true;if(pendingOpen&&current!=null&&player==null)openCurrent();else attemptResume();}
     @Override public void surfaceChanged(SurfaceHolder h,int format,int w,int he){}
-    @Override public void surfaceDestroyed(SurfaceHolder h){surfaceReady=false;releasePlayer();}
+    @Override public void surfaceDestroyed(SurfaceHolder h){surfaceReady=false;cancelRecovery(false);releasePlayer();}
     private void pick(int request){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);i.setType(request==PICK_PLAYLIST?"*/*":"video/*");i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);try{startActivityForResult(i,request);}catch(ActivityNotFoundException e){setState("No document picker installed");}}
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();if(!"content".equals(uri.getScheme()))return;
@@ -526,7 +569,7 @@ panel.addView(list,new LinearLayout.LayoutParams(-1,0,1));root.addView(panel,new
     }
     private void cancelQualityCheck(){qualitySequence++;if(qualityCancellation!=null)qualityCancellation.set(true);}
     private void cyclePlayingQuality(){
-        cancelQualityCheck();
+        cancelRecovery(true);cancelQualityCheck();
         qualityMode=qualityMode==HlsQuality.Mode.AUTO?HlsQuality.Mode.SAVER:qualityMode==HlsQuality.Mode.SAVER?HlsQuality.Mode.QUALITY:HlsQuality.Mode.AUTO;
         getPreferences(MODE_PRIVATE).edit().putString("quality-mode",qualityMode.name()).apply();
         PlaybackJob job=activeJob;HlsQuality.Mode desired=qualityMode;
@@ -539,7 +582,7 @@ panel.addView(list,new LinearLayout.LayoutParams(-1,0,1));root.addView(panel,new
                 if(stop.get()||qualitySequence!=seq||!active(job)||qualityMode!=desired||current==null||!current.identity().equals(job.item.identity()))return;
                 HlsQuality.Choice previous=job.resolvedChoice;
                 if(previous!=null&&previous.url.equals(choice.url)){
-                    job.resolvedChoice=choice;activeQualityLabel=choice.label;updateBadge();transientState(desired==HlsQuality.Mode.AUTO?"Auto · unchanged stream":choice.selected?choice.label+" · same offered variant · unchanged stream":qualityName()+" not applied · "+choice.label+" · unchanged stream");return;
+                    job.resolvedChoice=choice;job.mode=desired;activeQualityLabel=choice.label;updateBadge();transientState(desired==HlsQuality.Mode.AUTO?"Auto · unchanged stream":choice.selected?choice.label+" · same offered variant · unchanged stream":qualityName()+" not applied · "+choice.label+" · unchanged stream");return;
                 }
                 starts++;openCurrent(choice);setState("Switching current channel · "+choice.label);
             });
@@ -601,7 +644,7 @@ panel.addView(list,new LinearLayout.LayoutParams(-1,0,1));root.addView(panel,new
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Zapper TV").setItems(choices,(d,w)->{
             int action=w==1?14:w==2?13:w==3?15:w==4?16:w==5?17:w==6?18:w==7?19:w==8?20:w==9?21:w==10?22:w==11?23:w>11?w-11:w;
             switch(action){case 0:refreshCatalog();break;case 1:showOfficial();break;case 2:selectEntry(Playlist.sample(),-1);break;case 3:pick(PICK_PLAYLIST);break;case 4:pick(PICK_VIDEO);break;case 5:togglePlay();break;case 6:togglePanel();break;
-                case 7:new AlertDialog.Builder(this).setTitle("Native playback").setMessage((current==null?"No item selected":current.title)+"\n"+videoWidth+"×"+videoHeight+"\nPrepared: "+prepared+" · Video rendering: "+rendered+"\nQuality: "+activeQualityLabel+"\nNative Android MediaPlayer / SurfaceView").setPositiveButton("OK",null).show();break;
+                case 7:new AlertDialog.Builder(this).setTitle("Native playback").setMessage((current==null?"No item selected":current.title)+"\n"+videoWidth+"×"+videoHeight+"\nPrepared: "+prepared+" · Video rendering: "+rendered+"\nQuality: "+activeQualityLabel+"\nNative Android MediaPlayer / isolated playback process · PID "+worker.pid()+" · worker restart attempts "+worker.restartCount()).setPositiveButton("OK",null).show();break;
                 case 8:openFallback("org.videolan.vlc");break;case 9:openFallback("org.xbmc.kodi");break;case 10:new AlertDialog.Builder(this).setTitle("Import playlists").setMessage("Use a playlist you are authorized to access. Download a remote M3U with your browser, then import the file via Menu, or copy it into app-specific storage as channels.m3u and use Refresh. HTTPS entries only. No built-in streaming catalog.").setPositiveButton("OK",null).show();break;case 11:new AlertDialog.Builder(this).setTitle("Availability").setMessage("Gray denotes a temporary playback failure or timeout. Select again to retry. No background channel probing is performed.").setPositiveButton("OK",null).show();break;case 12:finish();break;case 13:showFavorites(!favoritesOnly);break;case 14:toggleFavorite();break;case 15:screenFitMenu();break;case 16:timeoutMenu();break;case 17:categoryMenu();break;case 18:toggleResume();break;case 19:qualityMenu();break;case 20:toggleBadge();break;case 21:subtitleMenu();break;case 22:togglePlayingFavorite();break;case 23:toggleMute();break;
             }
         }).setNegativeButton("Cancel",null).create();
@@ -654,8 +697,8 @@ panel.addView(list,new LinearLayout.LayoutParams(-1,0,1));root.addView(panel,new
     }
     @Override public void onBackPressed(){if(hidden){togglePanel();return;}if(current!=null){togglePanel();return;}super.onBackPressed();}
     @Override protected void onResume(){super.onResume();foreground=true;attemptResume();startRx();}
-    @Override protected void onPause(){foreground=false;stopRx();clearCaption();pendingOpen=false;super.onPause();if(prepared&&activeJob!=null&&!paused){paused=true;activeJob.setPaused(true);setState("Paused");}else if(activeJob!=null&&!prepared)releasePlayer();}
-    @Override protected void onDestroy(){destroyed=true;cancelQualityCheck();qualityWorker.shutdownNow();work.shutdownNow();ui.removeCallbacksAndMessages(null);releasePlayer();prepareWorkers.shutdownNow();super.onDestroy();}
+    @Override protected void onPause(){foreground=false;cancelRecovery(false);stopRx();clearCaption();pendingOpen=false;super.onPause();if(prepared&&activeJob!=null&&!paused){paused=true;activeJob.setPaused(true);setState("Paused");}else if(activeJob!=null&&!prepared)releasePlayer();}
+    @Override protected void onDestroy(){destroyed=true;cancelRecovery(false);cancelQualityCheck();qualityWorker.shutdownNow();work.shutdownNow();ui.removeCallbacksAndMessages(null);releasePlayer();prepareWorkers.shutdownNow();super.onDestroy();}
     private final class Rows extends BaseAdapter{
         @Override public int getCount(){return entries.size();}
         @Override public Object getItem(int p){return entries.get(p);}

@@ -1,16 +1,17 @@
-# Zapper TV · v0.1.0-rc.1
+# Zapper TV · v0.1.0-rc.2
 
-**Public pre-release · v0.1.0-rc.1.** A lightweight native Android TV and TV-box player for your own authorized M3U playlists and local media. It contains no channel subscriptions, broadcaster playlists, accounts or service credentials. The only included playable item is an original silent 720p test pattern.
+**Public pre-release · v0.1.0-rc.2.** A lightweight native Android TV and TV-box player for your own authorized M3U playlists and local media. It contains no channel subscriptions, broadcaster playlists, accounts or service credentials. The only included playable item is an original silent 720p test pattern.
 
 ![Zapper TV Android 9 demo](docs/zapper-local-demo.png)
 
-[Download the latest pre-release APK](https://github.com/marcopeng-sys/zapper-tv/releases/tag/v0.1.0-rc.1) · [Mute OSD screenshot](docs/zapper-mute-osd.png)
+[Download the latest pre-release APK](https://github.com/marcopeng-sys/zapper-tv/releases/tag/v0.1.0-rc.2) · [Mute OSD screenshot](docs/zapper-mute-osd.png)
 
 ## English
 
 ### Features
 
-- Native Android MediaPlayer + SurfaceView, landscape TV interface and D-pad navigation.
+- Native Android MediaPlayer + SurfaceView, landscape TV interface and D-pad navigation; native playback runs in a dedicated process so an unresponsive decoder does not block the main UI.
+- Bounded automatic same-channel live HLS reconnect after prolonged buffering; latest request wins and app-owned playback worker may restart on unacknowledged teardown.
 - Import UTF-8 HTTPS M3U files; 2 MiB/5,000-entry limit for the app-specific file, validation and last-good rollback.
 - Browse while playing, categories from M3U metadata, favorites, selected-channel descriptions.
 - Resume last successfully viewed channel (optional, next launch); failed resume is guarded.
@@ -21,7 +22,7 @@
 
 ### Install and import
 
-Android 8.0+ (API 26; target 35). TV launcher included. The app has no native ABI library, so ARMv7/ARM64/x86 Android can install it if the OS is supported. Decoder and stream-format support depend on the particular Android device. The candidate APK is signed with a test certificate; it is not a final release signing identity.
+Android 8.0+ (API 26; target 35). TV launcher included. The app has no native ABI library, so ARMv7/ARM64/x86 Android can install it if the OS is supported. Decoder and stream-format support depend on the particular Android device. The public RC APK uses the same independent release-candidate certificate as RC1; an in-place upgrade preserves app data. Local self-builds use separate test keys.
 
 1. Install the candidate APK through your device's normal authorized installation route. Open **Zapper TV**. The first launch contains only a local silent test pattern; select it with OK to test the decoder.
 2. Obtain your own M3U playlist from a publisher or another source you have rights to use. For an online M3U, download the file with your browser or a trusted authorized tool; this candidate does not subscribe to remote URLs.
@@ -59,11 +60,12 @@ The player does not provide or verify the legality of streaming services. Use on
 - 无文件选择器的盒子：先打开应用创建目录，再用上面的 ADB 命令把文件复制成 `channels.m3u`，菜单 Refresh。更新节目不需要重新编译 APK；验证失败保留上次有效列表。
 - 仅接受 HTTPS 频道地址，不支持明文 HTTP、URL 用户名密码或 HLS 分片列表。严格导入上限 2 MiB / 5,000 条。
 - 全屏 ↑↓ 呼出列表，上下选择，OK 播放，左/右换台；列表打开时左/右翻页。# 收藏，* 码率偏好，0 静音。静音持续显示，解除后短暂提示。
+- 播放器在独立进程运行；长时间缓冲可自动有限次重连同频道，原生销毁卡住时只重启本应用播放进程，不重启盒子或系统媒体服务。
 - 可关闭上次频道自动恢复；默认仅在有历史成功播放记录时恢复。没有频道自动探测或后台订阅。未来可独立增加经用户明确授权的 HTTPS M3U URL 拉取功能。
 
 ## Build and verify
 
-Toolchain requirements: JDK 17+ (candidate built with JDK 21), Android SDK platform 35, Android build-tools with aapt2/d8/zipalign/apksigner (35.0.0 recommended), ffmpeg with libx264 and mov_text, zip, Python optional only for audit tools. No Gradle, downloaded dependency libraries, external media or paid CI required. Set ANDROID_SDK_ROOT and optionally BUILD_TOOLS and ANDROID_JAR then run:
+Toolchain requirements: JDK 17+ (candidate built with JDK 21), Android SDK platform 35, Android build-tools with aapt2/d8/zipalign/apksigner (35.0.0 recommended), ffmpeg with libx264 and mov_text, zip, openssl (for throwaway HLS fixture public certificate), Python optional only for audit tools. No Gradle, downloaded dependency libraries, external media or paid CI required. Set ANDROID_SDK_ROOT and optionally BUILD_TOOLS and ANDROID_JAR then run:
 
 ```sh
 ./build.sh
@@ -73,7 +75,7 @@ Outputs the locally test-signed APK and a separate instrumentation APK. Script g
 
 For an isolated emulator, disable external networking, install both APKs, and run:
 ```sh
-adb install -r dist/Zapper-TV-v0.1.0-rc.1.apk
+adb install -r dist/Zapper-TV-v0.1.0-rc.2.apk
 adb install -r build/test/instrumentation.apk
 adb shell pm clear org.nativetv.player
 adb shell am instrument -w org.nativetv.player.catalogtest/.CatalogRuntimeTest
@@ -85,14 +87,21 @@ The clear command is only for an isolated test install; do not apply it to a use
 MIT licensed, see [LICENSE](LICENSE) and [dependency/provenance notes](docs/DEPENDENCIES.md). The RC APK has a separate candidate signing identity.
 
 
-## Verified release
+## Release 2: resilient native playback
 
-The exact Zapper TV v0.1.0-rc.1 APK passed an actual isolated Android 9/API 28 emulator smoke run: **20 PASS assertions** and `ZAPPER_RELEASE_SMOKE_ALL_PASS`, including signed APK hash, Android launcher label, visible application title, first launch without autoplay, physical remote OK local synthetic playback, fullscreen, mute/unmute, catalog refresh and invalid-file rollback, and browsing without changing playback. The preceding neutral candidate completed 324 assertions; production code changed only visible brand strings, manifest label and neutral banner artwork between that candidate and this release. No real broadcaster stream was used. Tested with synthetic media only; individual OEM compatibility remains subject to device testing.
+- A dedicated non-exported :playback service owns one native MediaPlayer and Surface.
+- Session/connection generations suppress stale callbacks; channel changes and app exit explicitly cancel stale retries.
+- A 20-second sustained HLS buffering event can trigger a bounded same-channel reconnect (up to two attempts with delays). An unacknowledged player close can restart **only the app's own playback process**, with Binder death confirmation and a rolling restart budget, leaving the UI intact.
+- The app never restarts Android's media service or the device, and cannot guarantee that vendor-native codec resources are reclaimed by worker exit. Native decoder behavior and network recovery vary by OEM firmware and source.
+- Upgrade RC1 directly; package ID and published RC signing certificate are unchanged.
+
+The original synthetic screenshots remain representative of the unchanged UI. Exact RC2 Android 9 emulator gate completed **58 PASS assertions** (21 smoke, 25 worker isolation, 12 actual synthetic HTTPS HLS), plus signed RC1→RC2 in-place upgrade preserving the catalog. Exact RC2 verification results are in the release checklist and evidence logs. No actual broadcaster channel was used. For the separate HLS integration test, only a disposable writable-system Android9 emulator is used: install the generated throwaway public fixture CA from build/test/ca-name into the emulator system trust directory after adb root/remount, never a real device; run .IsolatedHlsRuntimeTest. Production APK trust policy is unchanged.
 
 - [Actual first launch](docs/zapper-first-launch.png)
 - [Actual local 720p demo](docs/zapper-local-demo.png)
 - [Actual fullscreen mute OSD](docs/zapper-mute-osd.png)
-- [Exact release smoke log](docs/android9-release-smoke.log)
-- [Release privacy/branding audit](docs/privacy-audit.txt)
+- [RC2 release checklist](docs/RELEASE-CHECKLIST.md)
+- [RC2 UI smoke](docs/android9-rc2-release-smoke.log) · [worker recovery](docs/android9-rc2-worker.log) · [HLS recovery](docs/android9-rc2-hls.log) · [upgrade](docs/android9-rc2-upgrade.log)
+- [Privacy audit](docs/privacy-audit.txt)
 
-Signing note: this release uses an independent RC certificate. Installing self-built debug APKs signed by a different key may require a separate install procedure; preserve any local playlists before uninstalling. No real channel subscriptions are included.
+Signing note: this release uses the same independent RC certificate as RC1. Installing debug builds signed by another key may require a separate installation procedure; preserve local playlists before uninstalling.

@@ -16,7 +16,7 @@ public final class Playlist {
     private Playlist(){}
     public static String normalizeGroup(String value){
         if(value==null)return "Uncategorized";
-        String group=value.trim().replaceAll("\\s+"," ");
+        String group=value.trim().replaceAll("\\s+"," ").replaceFirst("(?i)\\s*\\|\\s*(Nexonic|iptv-org)\\s+(community|official)\\s*$","").trim();
         if(group.isEmpty())return "Uncategorized";
         for(String known:new String[]{"News","Business","Sports","Taiwan","Weather","General","Education","Legislative","Uncategorized"})if(group.equalsIgnoreCase(known))return known;
         if(group.length()>80)group=group.substring(0,80);

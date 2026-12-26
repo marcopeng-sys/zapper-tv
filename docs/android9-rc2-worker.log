@@ -1,0 +1,27 @@
+PASS exact installed public RC 2 8a5a570a3540e5cc668187ac8c1704c70e3c1ff4d701658b0c1da13bb003b33a
+PASS fresh UI has no worker or autoplay
+PASS worker process bound with one native session
+PASS verified worker PID differs from UI PID
+PASS unacknowledged native close triggers bounded worker self-termination
+PASS confirmed Binder death then distinct new worker PID
+PASS actual selected synthetic channel renders
+PASS UI process survived worker restart
+PASS latest requested local item rendered with only one session
+PASS retirement classified as confirmed worker exit, not vendor native release
+PASS recovery/switch completes inside bounded restart window
+PASS remote native mute ack via IPC
+PASS UI mute preference retained
+PASS actual selected synthetic channel renders
+PASS normal remote switch serializes native close/open
+PASS ordinary native close did not restart worker process
+PASS actual native publisher-like synthetic tracks cross IPC
+PASS mute inherited by next isolated worker session
+PASS new blocked preparation pending
+PASS physical pause cancels blocked worker with no new session
+PASS explicit pause prevents unexpected autoplay
+PASS rolling worker restart cap respected
+PASS new Activity shares process-wide one-session client
+PASS main process still same after reopen
+PASS TV_ISOLATED_WORKER_PASS
+TV_ISOLATED_WORKER_ALL_PASS
+

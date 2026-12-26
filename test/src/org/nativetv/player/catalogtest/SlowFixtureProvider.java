@@ -14,6 +14,7 @@ public final class SlowFixtureProvider extends ContentProvider{
  public int delete(Uri u,String s,String[] a){return 0;}
  public int update(Uri u,ContentValues v,String s,String[] a){return 0;}
  @Override public AssetFileDescriptor openAssetFile(Uri u,String mode)throws FileNotFoundException{
+     if("/worker-block".equals(u.getPath())){SystemClock.sleep(35000);throw new FileNotFoundException("synthetic worker native setup blocked");}
      if("/timeout-retry".equals(u.getPath())){
          android.util.Log.i("SlowFixtureProvider","timeout-retry permitted="+allowRetry.get()+" at "+SystemClock.uptimeMillis());
          if(!allowRetry.get()){SystemClock.sleep(28000);throw new FileNotFoundException("synthetic first-frame hold");}

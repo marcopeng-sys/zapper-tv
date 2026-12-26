@@ -1,0 +1,5 @@
+Performing Streamed Install
+Success
+PASS RC1 → RC2 signed package update retains cached catalog exact content
+Before: da617122518a2372f8494ef1512cc6883e20c1bd5246463cb5f59cfc492d14b3  /data/user/0/org.nativetv.player/files/last-good-catalog.m3u
+After: da617122518a2372f8494ef1512cc6883e20c1bd5246463cb5f59cfc492d14b3  /data/user/0/org.nativetv.player/files/last-good-catalog.m3u

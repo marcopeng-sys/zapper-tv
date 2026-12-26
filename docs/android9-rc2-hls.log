@@ -1,0 +1,14 @@
+PASS actual selected synthetic channel renders
+PASS actual remote worker native HTTPS HLS manifest and segments received
+PASS HLS remote worker applies mute before stall
+PASS actual HLS buffering event crosses process IPC
+PASS actual persistent synthetic HLS stall triggers RC 2 recovery
+PASS one fresh same-channel request after verified prior retirement
+PASS actual selected synthetic channel renders
+PASS actual same isolated HLS source first frame restored after 20114ms observed buffering
+PASS confirmed previous remote session retired before actual render
+PASS same-channel recovery preserves mute across process boundary
+PASS main UI unchanged during live stall recovery
+PASS TV_ISOLATED_HLS_PASS
+TV_ISOLATED_HLS_ALL_PASS
+

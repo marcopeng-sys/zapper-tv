@@ -2,4 +2,4 @@
 <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
 <application android:allowBackup="false" android:label="Catalog runtime fixture"><provider android:name=".SlowFixtureProvider" android:authorities="org.nativetv.player.catalogtest.slow" android:exported="true"/></application>
 <instrumentation android:name=".CatalogRuntimeTest" android:targetPackage="org.nativetv.player"/>
-<instrumentation android:name=".ReleaseSmokeTest" android:targetPackage="org.nativetv.player"/></manifest>
+<instrumentation android:name=".ReleaseSmokeTest" android:targetPackage="org.nativetv.player"/><instrumentation android:name=".RecoveryRuntimeTest" android:targetPackage="org.nativetv.player"/><instrumentation android:name=".IsolatedHlsRuntimeTest" android:targetPackage="org.nativetv.player"/></manifest>

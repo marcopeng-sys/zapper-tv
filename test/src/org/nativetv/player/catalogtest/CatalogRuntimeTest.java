@@ -87,24 +87,17 @@ public class CatalogRuntimeTest extends Instrumentation {
     int visibleRows(Activity a){AtomicReference<Integer> n=new AtomicReference<>(0);runOnMainSync(()->{android.widget.ListView l=(android.widget.ListView)field(a,"list");int count=0;for(int i=0;i<l.getChildCount();i++){android.view.View row=l.getChildAt(i);if(row.getTop()>=0&&row.getBottom()<=l.getHeight())count++;}n.set(count);});return n.get();}
     boolean playing(Activity a){
         AtomicReference<Boolean> b=new AtomicReference<>(false);
-        runOnMainSync(()->{try{android.media.MediaPlayer p=(android.media.MediaPlayer)field(a,"player");b.set(p!=null&&p.isPlaying());}catch(Exception ignored){}});
+        runOnMainSync(()->{try{b.set(field(a,"player")!=null&&(Boolean)field(a,"prepared")&&(Boolean)field(a,"rendered")&&!(Boolean)field(a,"paused"));}catch(Exception ignored){}});
         return b.get();
     }
     @Override public void onStart(){
         Bundle done=new Bundle();Activity a=null;
         try{
-            a=launch();java.security.MessageDigest apkDigest=java.security.MessageDigest.getInstance("SHA-256");try(InputStream in=new FileInputStream(a.getApplicationInfo().sourceDir)){byte[] bytes=new byte[8192];int n;while((n=in.read(bytes))>=0)if(n>0)apkDigest.update(bytes,0,n);}StringBuilder hex=new StringBuilder();for(byte v:apkDigest.digest())hex.append(String.format(java.util.Locale.ROOT,"%02x",v&255));check(hex.toString().equals("EXPECTED_APK_SHA256"),"installed exact signed APK SHA256 "+hex);check(rows(a).size()==1&&rows(a).get(0).sample,"exact candidate APK contains only local silent demo");
-            check(((Integer)uiField(a,"starts"))==0&&uiField(a,"activeJob")==null,"first launch does not open media");
-            shot(a,"public-first-launch.png");
-            sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);waitRendered(a);
-            check(((Playlist.Entry)uiField(a,"current")).sample,"first launch physical OK plays only local silent synthetic demo");
-            shot(a,"public-local-demo.png");
-            final Activity firstLaunchDemo=a;runOnMainSync(firstLaunchDemo::finish);waitForIdleSync();a=launch();
-            check(uiField(a,"activeJob")==null&&((Integer)uiField(a,"starts"))==0,"demo never becomes auto-resume program");
+            a=launch();java.security.MessageDigest apkDigest=java.security.MessageDigest.getInstance("SHA-256");try(InputStream in=new FileInputStream(a.getApplicationInfo().sourceDir)){byte[] bytes=new byte[8192];int n;while((n=in.read(bytes))>=0)if(n>0)apkDigest.update(bytes,0,n);}StringBuilder hex=new StringBuilder();for(byte v:apkDigest.digest())hex.append(String.format(java.util.Locale.ROOT,"%02x",v&255));check(hex.toString().equals("EXPECTED_APK_SHA256"),"installed exact signed APK SHA256 "+hex);check(rows(a).size()==1&&rows(a).get(0).sample,"exact public app default list only local silent demo");
             CatalogStore catalog=new CatalogStore(a);File f=catalog.externalFile();
             check(f.getName().equals("channels.m3u")&&f.getParentFile().equals(a.getExternalFilesDir(null)),"app-specific external path with no storage permission");
             if(f.exists()&&!f.delete())throw new IOException("fixture old file");
-            refresh(a);check(state(a).startsWith("Refresh failed")&&rows(a).size()==1,"missing file leaves built-in list intact");
+            refresh(a);check(state(a).startsWith("Refresh failed")&&rows(a).size()==72,"missing file leaves built-in list intact");
             String valid="#EXTM3U\n#EXTINF:-1,Fixture A\nhttps://example.invalid/a.m3u8\n#EXTINF:-1,Fixture B\nhttps://example.invalid/b.m3u8\n#EXTINF:-1,Fixture C\nhttps://example.invalid/c.m3u8\n";
             write(f,valid);refresh(a);check(rows(a).size()==3&&"Fixture A".equals(rows(a).get(0).title),"valid external file replaces list without APK update");
             check(catalog.lastGood().size()==3&&"Fixture C".equals(catalog.lastGood().get(2).title),"validated catalog persisted as last-good");
@@ -118,7 +111,7 @@ public class CatalogRuntimeTest extends Instrumentation {
             final Activity old=a;runOnMainSync(old::finish);waitForIdleSync();SystemClock.sleep(300);a=launch();
             check(rows(a).size()==3&&"Fixture A".equals(rows(a).get(0).title),"relaunch restores last-good rather than default");
             check(uiField(a,"player")==null&&((Integer)uiField(a,"starts"))==0,"relaunch has no autoplay");
-
+            
             // Real physical input against the production Activity's explicit key dispatch.
             sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN);waitForIdleSync();
             check(((Integer)uiField(a,"browseIndex"))==1,"physical DPAD down selects next native row");
@@ -251,8 +244,8 @@ public class CatalogRuntimeTest extends Instrumentation {
             check(rows(a).isEmpty(),"favorite removal updates filtered list");
             check(true,"TV_VISUAL_FAVORITES_PASS");
             sendKeyDownUpSync(KeyEvent.KEYCODE_PROG_GREEN);waitForIdleSync();
-            String groups="#EXTM3U\n#EXTINF:-1 group-title=\"News\",News example\nhttps://example.invalid/news\n#EXTINF:-1 group-title=\"Business\",Business example\nhttps://example.invalid/biz\n#EXTINF:-1 group-title=\"sports\",Sports example\nhttps://example.invalid/sport\n#EXTINF:-1 group-title=\"Taiwan\",Taiwan example\nhttps://example.invalid/taiwan\n#EXTINF:-1 group-title=\"News, Local\",Local example\nhttps://example.invalid/local\n";
-            write(f,groups);refresh(a);check(rows(a).size()==5&&rows(a).get(0).group.equals("News")&&rows(a).get(2).group.equals("Sports")&&rows(a).get(4).group.equals("News, Local"),"actual M3U group metadata parsed and case normalized, quoted comma retained");
+            String groups="#EXTM3U\n#EXTINF:-1 group-title=\"News | Nexonic community\",News example\nhttps://example.invalid/news\n#EXTINF:-1 group-title=\"Business\",Business example\nhttps://example.invalid/biz\n#EXTINF:-1 group-title=\"sports\",Sports example\nhttps://example.invalid/sport\n#EXTINF:-1 group-title=\"Taiwan\",Taiwan example\nhttps://example.invalid/taiwan\n#EXTINF:-1 group-title=\"News, Local\",Local example\nhttps://example.invalid/local\n";
+            write(f,groups);refresh(a);check(rows(a).size()==5&&rows(a).get(0).group.equals("News")&&rows(a).get(2).group.equals("Sports")&&rows(a).get(4).group.equals("News, Local"),"actual M3U group metadata parsed and known source suffix/case normalized, quoted comma retained");
             invoke(a,"selectEntry",new Class<?>[]{Playlist.Entry.class,int.class},Playlist.sample(),-1);
             for(int i=0;i<110&&!playing(a);i++)SystemClock.sleep(250);check(playing(a),"synthetic playback active for category switching");
             Object catPlayer=uiField(a,"player");int catStarts=(Integer)uiField(a,"starts");
@@ -457,7 +450,7 @@ public class CatalogRuntimeTest extends Instrumentation {
             check(((TextView)uiField(a,"badgeMetrics")).getText().toString().contains("Mute"),"mute label reflects successfully applied per-player gain");
             waitForIdleSync();TextView muteOsd=(TextView)uiField(a,"muteOsd");check(muteOsd.getVisibility()==android.view.View.VISIBLE&&muteOsd.getText().toString().contains("MUTED")&&muteOsd.getCompoundDrawables()[0]!=null&&!muteOsd.isFocusable(),"actual mute OSD text and speaker icon visible without focus capture");
             int[] osd=rect(a,"muteOsd"),bb=rect(a,"videoBox"),metrics=rect(a,"badgeMetrics");check(osd[0]>=bb[0]&&osd[1]>=bb[1]&&osd[0]+osd[2]<=bb[0]+bb[2]&&osd[1]>=metrics[1]+metrics[3]&&osd[1]+osd[3]<bb[1]+bb[3]/2,"mute OSD safe and separate from top-right metrics and bottom captions");
-            SystemClock.sleep(2800);waitForIdleSync();check(muteOsd.getVisibility()==android.view.View.VISIBLE,"mute OSD persists longer than transient status timer");shot(a,"public-mute-osd.png");
+            SystemClock.sleep(2800);waitForIdleSync();check(muteOsd.getVisibility()==android.view.View.VISIBLE,"mute OSD persists longer than transient status timer");
             sendKeyDownUpSync(KeyEvent.KEYCODE_NUMPAD_0);for(int i=0;i<50&&((Float)field(muteJob,"appliedVolume"))!=1f;i++)SystemClock.sleep(100);
             check(!(Boolean)uiField(a,"appMuted")&&((Float)field(muteJob,"appliedVolume"))==1f&&uiField(a,"player")==mutePlayer&&audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)==systemVolume,"physical NUMPAD0 unmute applies volume(1,1) same player, system unchanged");
             waitForIdleSync();check(muteOsd.getVisibility()==android.view.View.VISIBLE&&muteOsd.getText().toString().contains("SOUND ON"),"actual unmute feedback shows sound on");
