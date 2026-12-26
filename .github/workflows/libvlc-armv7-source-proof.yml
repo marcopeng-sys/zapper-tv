@@ -81,11 +81,24 @@ jobs:
             # SDK36/platform36 are present on official current runner image. Missing
             # SDK components still stop; no automatic license acceptance.
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends automake ant autopoint cmake build-essential libtool-bin autoconf patch pkg-config protobuf-compiler ragel subversion unzip git flex python3 wget nasm meson ninja-build libtool libltdl-dev
-            dpkg-query -W automake autoconf libtool-bin libltdl-dev autopoint cmake protobuf-compiler ragel nasm meson ninja-build
+            sudo apt-get install -y --no-install-recommends automake ant autopoint cmake build-essential libtool-bin autoconf patch pkg-config protobuf-compiler ragel subversion unzip git flex python3 wget nasm meson ninja-build libtool libltdl-dev gettext
+            dpkg-query -W automake autoconf libtool-bin libltdl-dev autopoint cmake protobuf-compiler ragel nasm meson ninja-build gettext
           fi
           test -s /usr/share/aclocal/ltdl.m4
           grep -Fq 'AC_DEFUN([LT_SYS_MODULE_EXT]' /usr/share/aclocal/ltdl.m4
+          # The pinned upstream po.m4 otherwise falls back to ':' and can
+          # silently skip generation of desktop AppData XML during make install.
+          test -x /usr/bin/msgfmt
+          /usr/bin/msgfmt --version
+          probe="$RUNNER_TEMP/msgfmt-appdata-probe"
+          mkdir -p "$probe/po"
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<component type="desktop-application"><id>org.example.Proof</id><name>Proof</name></component>' > "$probe/template.xml"
+          printf '%s\n' 'fr' > "$probe/po/LINGUAS"
+          printf '%s\n' 'msgid ""' 'msgstr ""' '"Content-Type: text/plain; charset=UTF-8\n"' '' 'msgid "Proof"' 'msgstr "Preuve"' > "$probe/po/fr.po"
+          /usr/bin/msgfmt --xml --template "$probe/template.xml" -d "$probe/po" -o "$probe/generated.xml"
+          test -s "$probe/generated.xml"
+          python3 -c 'import sys,xml.etree.ElementTree as ET; assert ET.parse(sys.argv[1]).getroot().tag == "component"' "$probe/generated.xml"
+          echo 'MSGFMT=/usr/bin/msgfmt' >> "$GITHUB_ENV"
           available=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')
           if [ "$available" -lt "$MIN_FREE_KiB" ]; then
             echo "HOLD: insufficient disposable runner workspace after setup; no larger runner."
@@ -127,6 +140,8 @@ jobs:
           # git am needs a committer; patch-supplied authors and dates remain intact.
           export GIT_COMMITTER_NAME="Native Source Proof"
           export GIT_COMMITTER_EMAIL="native-proof@example.invalid"
+          export MSGFMT=/usr/bin/msgfmt
+          test -x "$MSGFMT"
           setsid nice -n 10 taskset -c "$cpus" timeout 150m bash buildsystem/compile.sh -l -a armeabi-v7a --license "$LICENSE_MODE" -m2 "$work/m2" --release > "$work/logs/build.log" 2>&1 &
           buildpid=$!
           trap 'kill -TERM -- "-$buildpid" 2>/dev/null || true' EXIT
