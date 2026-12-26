@@ -122,6 +122,9 @@ jobs:
           mkdir -p "$work/m2" "$work/logs"
           export MAKEFLAGS=-j2
           export GRADLE_OPTS="-Dorg.gradle.workers.max=2 -Dorg.gradle.daemon=false"
+          # git am needs a committer; patch-supplied authors and dates remain intact.
+          export GIT_COMMITTER_NAME="Native Source Proof"
+          export GIT_COMMITTER_EMAIL="native-proof@example.invalid"
           setsid nice -n 10 taskset -c "$cpus" timeout 150m bash buildsystem/compile.sh -l -a armeabi-v7a --license "$LICENSE_MODE" -m2 "$work/m2" --release > "$work/logs/build.log" 2>&1 &
           buildpid=$!
           trap 'kill -TERM -- "-$buildpid" 2>/dev/null || true' EXIT
