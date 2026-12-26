@@ -92,10 +92,10 @@ jobs:
           /usr/bin/msgfmt --version
           probe="$RUNNER_TEMP/msgfmt-appdata-probe"
           mkdir -p "$probe/po"
-          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<component type="desktop-application"><id>org.example.Proof</id><name>Proof</name></component>' > "$probe/template.xml"
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<component type="desktop-application"><id>org.example.Proof</id><name>Proof</name></component>' > "$probe/org.videolan.vlc.appdata.xml.in"
           printf '%s\n' 'fr' > "$probe/po/LINGUAS"
           printf '%s\n' 'msgid ""' 'msgstr ""' '"Content-Type: text/plain; charset=UTF-8\n"' '' 'msgid "Proof"' 'msgstr "Preuve"' > "$probe/po/fr.po"
-          /usr/bin/msgfmt --xml --template "$probe/template.xml" -d "$probe/po" -o "$probe/generated.xml"
+          /usr/bin/msgfmt --xml --template "$probe/org.videolan.vlc.appdata.xml.in" -d "$probe/po" -o "$probe/generated.xml"
           test -s "$probe/generated.xml"
           python3 -c 'import sys,xml.etree.ElementTree as ET; assert ET.parse(sys.argv[1]).getroot().tag == "component"' "$probe/generated.xml"
           echo 'MSGFMT=/usr/bin/msgfmt' >> "$GITHUB_ENV"
