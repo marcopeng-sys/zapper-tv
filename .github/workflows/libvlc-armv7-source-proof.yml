@@ -1,0 +1,173 @@
+# Authorized one push to a source-only public test branch; no default-branch change.
+name: LibVLC pinned ARMv7 source-build proof (no uploads)
+on:
+  push:
+    branches: [test/libvlc-armv7-source-proof-20261226]
+    paths: [".github/workflows/libvlc-armv7-source-proof.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: libvlc-armv7-source-proof
+  cancel-in-progress: false
+jobs:
+  native-proof:
+    # Standard GitHub-hosted public Linux only; private runner compute is not approved.
+    if: github.event.repository.private == false && github.repository == 'marcopeng-sys/zapper-tv' && github.ref == 'refs/heads/test/libvlc-armv7-source-proof-20261226'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      LICENSE_MODE: "g"
+      PIN_ANDROID: c05d7a53209d309b862bf07b04896db11bc10fd6
+      PIN_JNI: 2fca0d2b5eb1d94e2c41e23408e8087358cb983a
+      PIN_VLC: 4c608da16c33560821be7e5c1ad4e34bf5a65398
+      PIN_NDK: 21.4.7075529
+      ALLOW_EPHEMERAL_SETUP: "true"
+      RECLAIM_EPHEMERAL_NDKS: "true"
+      BEFORE_SETUP_FREE_KiB: "16777216" # 16 GiB before exact legacy NDK installation
+      EXPECTED_GRADLE: 9.2.1
+      MIN_FREE_KiB: "12582912" # 12 GiB AFTER SDK/NDK/toolchain preparation
+      STOP_FREE_KiB: "3145728" # retain 3 GiB throughout build
+    steps:
+      - name: Zero-cost resource and exact toolchain preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$LICENSE_MODE" in g|l) ;; *) exit 2 ;; esac
+          echo "Runner OS/image: ${RUNNER_OS:-unknown} ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          test "$RUNNER_OS" = Linux
+          df -h "$RUNNER_TEMP"
+          free -h
+          export ANDROID_SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$ANDROID_SDK"
+          # The runner image's default NDK is newer; exact upstream legacy version
+          # is mandatory. Do not change any attached PC or Dot cloud SDK.
+          export ANDROID_NDK="$ANDROID_SDK/ndk/$PIN_NDK"
+          if ! test -s "$ANDROID_NDK/source.properties"; then
+            if [ "$ALLOW_EPHEMERAL_SETUP" != true ]; then
+              echo "HOLD: exact NDK r21e absent. Explicit disposable setup approval required."
+              exit 1
+            fi
+            # Optional reclaim of known unused official runner-image NDKs ONLY.
+            # This is a separate input, never automatic, never user storage.
+            available=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')
+            if [ "$RECLAIM_EPHEMERAL_NDKS" = true ] && [ "$available" -lt "$BEFORE_SETUP_FREE_KiB" ]; then
+              test "${GITHUB_ACTIONS:-}" = true
+              test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+              test "$(realpath "$ANDROID_SDK")" = /usr/local/lib/android/sdk
+              sdkmanager="$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager"
+              test -x "$sdkmanager"
+              for unused in 27.3.13750724 29.0.14206865 30.0.16248370; do
+                if [ -d "$ANDROID_SDK/ndk/$unused" ]; then
+                  "$sdkmanager" --uninstall "ndk;$unused"
+                fi
+              done
+              df -h "$RUNNER_TEMP"
+            fi
+            available=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')
+            test "$available" -ge "$BEFORE_SETUP_FREE_KiB" || { echo "HOLD: insufficient free space before exact NDK install"; exit 1; }
+            # Official Google archive, exact historical metadata checksum.
+            # This direct archive is only downloaded after explicit setup approval.
+            mkdir -p "$RUNNER_TEMP/official-ndk"
+            archive="$RUNNER_TEMP/official-ndk/android-ndk-r21e-linux-x86_64.zip"
+            curl --fail --location --retry 2 --max-time 600 -o "$archive" https://dl.google.com/android/repository/android-ndk-r21e-linux-x86_64.zip
+            test "$(stat -c %s "$archive")" = 1190670072
+            printf 'c3ebc83c96a4d7f539bd72c241b2be9dcd29bda9  %s\n' "$archive" | sha1sum -c -
+            unzip -q "$archive" -d "$RUNNER_TEMP/official-ndk"
+            rm -f "$archive" # only verified disposable download, not any user file
+            export ANDROID_NDK="$RUNNER_TEMP/official-ndk/android-ndk-r21e"
+          fi
+          grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*21\.4\.7075529$' "$ANDROID_NDK/source.properties"
+          if [ "$ALLOW_EPHEMERAL_SETUP" = true ]; then
+            # SDK36/platform36 are present on official current runner image. Missing
+            # SDK components still stop; no automatic license acceptance.
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends automake ant autopoint cmake build-essential libtool-bin autoconf patch pkg-config protobuf-compiler ragel subversion unzip git flex python3 wget nasm meson ninja-build libtool
+            dpkg-query -W automake autoconf libtool-bin autopoint cmake protobuf-compiler ragel nasm meson ninja-build
+          fi
+          available=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')
+          if [ "$available" -lt "$MIN_FREE_KiB" ]; then
+            echo "HOLD: insufficient disposable runner workspace after setup; no larger runner."
+            exit 1
+          fi
+          test -s "$ANDROID_SDK/platforms/android-36/android.jar"
+          test -x "$ANDROID_SDK/build-tools/36.0.0/aapt2"
+          test -x "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi17-clang"
+          echo "ANDROID_SDK=$ANDROID_SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$ANDROID_NDK" >> "$GITHUB_ENV"
+          for t in git curl unzip tar make cmake meson ninja automake autoconf libtoolize autopoint pkg-config ragel flex nasm java javac python3 readelf strings; do
+            command -v "$t" >/dev/null || { echo "HOLD: missing host tool $t"; exit 1; }
+          done
+          java -version
+          "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi17-clang" --version
+          # No action cache, no Artifact storage and no account credentials used.
+      - name: Fetch exact public upstream and run bounded source build
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/libvlc-native-proof"
+          mkdir -p "$work"
+          cd "$work"
+          git init vlc-android
+          git -C vlc-android remote add origin https://github.com/videolan/vlc-android.git
+          git -C vlc-android fetch --depth=1 origin "$PIN_ANDROID"
+          git -C vlc-android checkout --detach FETCH_HEAD
+          test "$(git -C vlc-android rev-parse HEAD)" = "$PIN_ANDROID"
+          cd vlc-android
+          # The official pinned build wrapper checks out the tested JNI commit
+          # and VLC base with the 20 exact Android patches. No bypass, no -t.
+          grep -q "LIBVLCJNI_TESTED_HASH=$PIN_JNI" buildsystem/compile.sh
+          grep -q "GRADLE_VERSION=$EXPECTED_GRADLE" buildsystem/compile.sh
+          # Limit CPU use and retain reserve disk throughout native source compile.
+          cpus=$(python3 -c 'import os; print(",".join(str(x) for x in sorted(os.sched_getaffinity(0))[:2]))')
+          mkdir -p "$work/m2" "$work/logs"
+          export MAKEFLAGS=-j2
+          export GRADLE_OPTS="-Dorg.gradle.workers.max=2 -Dorg.gradle.daemon=false"
+          setsid nice -n 10 taskset -c "$cpus" timeout 150m bash buildsystem/compile.sh -l -a armeabi-v7a --license "$LICENSE_MODE" -m2 "$work/m2" --release > "$work/logs/build.log" 2>&1 &
+          buildpid=$!
+          trap 'kill -TERM -- "-$buildpid" 2>/dev/null || true' EXIT
+          while kill -0 "$buildpid" 2>/dev/null; do
+            available=$(df -Pk "$work" | awk 'NR==2 {print $4}')
+            if [ "$available" -lt "$STOP_FREE_KiB" ]; then
+              echo "HOLD: disk reserve reached; stopping only this disposable build."
+              kill -TERM -- "-$buildpid" 2>/dev/null || true
+              sleep 10
+              kill -KILL -- "-$buildpid" 2>/dev/null || true
+              wait "$buildpid" || true
+              tail -80 "$work/logs/build.log"
+              exit 1
+            fi
+            echo "available KiB=$available"
+            # Bounded tail, no log artifact upload.
+            tail -8 "$work/logs/build.log"
+            sleep 30
+          done
+          set +e
+          wait "$buildpid"; rc=$?
+          set -e
+          trap - EXIT
+          tail -100 "$work/logs/build.log"
+          test "$rc" = 0
+          test "$(git -C libvlcjni rev-parse HEAD)" = "$PIN_JNI"
+          git -C libvlcjni/vlc merge-base --is-ancestor "$PIN_VLC" HEAD
+          echo "Actual patched VLC revision $(git -C libvlcjni/vlc rev-parse HEAD)"
+          git -C libvlcjni/vlc log --oneline "$PIN_VLC"..HEAD
+          # Corresponding-source manifest proof: print actual original downloads
+          # and package completion markers; output paths remain runner-local.
+          src=libvlcjni/vlc/contrib
+          test -d "$src/tarballs"
+          find "$src/tarballs" -maxdepth 1 -type f -print0 | sort -z | xargs -0 -r sha256sum
+          find "$src" -type f -name '.*' -not -path '*/.git/*' | grep -E '/\.(sum-|[a-zA-Z0-9_-]+$)' | sort | head -200 || true
+          # AAR binary first pass: no release signer, no artifact upload or cache.
+          find libvlcjni -type f -name '*.aar' -path '*/build/outputs/aar/*' -print0 | sort -z | xargs -0 -r sha256sum > "$work/logs/aar-sha256.txt"
+          test -s "$work/logs/aar-sha256.txt"
+          cat "$work/logs/aar-sha256.txt"
+          aar=$(find libvlcjni -type f -name '*.aar' -path '*/build/outputs/aar/*' | head -1)
+          test -n "$aar"
+          mkdir -p "$work/elf"
+          unzip -q "$aar" 'jni/armeabi-v7a/*.so' -d "$work/elf"
+          sha256sum "$work/elf/jni/armeabi-v7a/"*.so
+          readelf -d "$work/elf/jni/armeabi-v7a/libvlc.so" | grep NEEDED
+          # Record known GPL component symbols, don't claim absent symbols prove compliance.
+          readelf -Ws "$work/elf/jni/armeabi-v7a/libvlc.so" | awk '$4=="FUNC" && $5=="GLOBAL" && $7!="UND" && ($8=="DVDOpen"||$8=="dvdnav_open"||$8=="dvdcss_open"||$8=="vbi_decoder_new") { print $2,$7,$8 }'
+          echo "ARMV7_NATIVE_SOURCE_BUILD_PROOF_COMPLETE (not runtime/release/license clearance)"
+          echo "ARMv7 upstream build proof completed; no artifacts stored. Separate approval required for source/binary retention." >> "$GITHUB_STEP_SUMMARY"
