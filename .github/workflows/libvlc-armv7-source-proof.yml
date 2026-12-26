@@ -81,9 +81,11 @@ jobs:
             # SDK36/platform36 are present on official current runner image. Missing
             # SDK components still stop; no automatic license acceptance.
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends automake ant autopoint cmake build-essential libtool-bin autoconf patch pkg-config protobuf-compiler ragel subversion unzip git flex python3 wget nasm meson ninja-build libtool
-            dpkg-query -W automake autoconf libtool-bin autopoint cmake protobuf-compiler ragel nasm meson ninja-build
+            sudo apt-get install -y --no-install-recommends automake ant autopoint cmake build-essential libtool-bin autoconf patch pkg-config protobuf-compiler ragel subversion unzip git flex python3 wget nasm meson ninja-build libtool libltdl-dev
+            dpkg-query -W automake autoconf libtool-bin libltdl-dev autopoint cmake protobuf-compiler ragel nasm meson ninja-build
           fi
+          test -s /usr/share/aclocal/ltdl.m4
+          grep -Fq 'AC_DEFUN([LT_SYS_MODULE_EXT]' /usr/share/aclocal/ltdl.m4
           available=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')
           if [ "$available" -lt "$MIN_FREE_KiB" ]; then
             echo "HOLD: insufficient disposable runner workspace after setup; no larger runner."
