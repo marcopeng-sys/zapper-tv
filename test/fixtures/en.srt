@@ -1,0 +1,119 @@
+1
+00:00:00,000 --> 00:00:02,000
+English synthetic caption 1
+
+2
+00:00:02,000 --> 00:00:04,000
+English synthetic caption 2
+
+3
+00:00:04,000 --> 00:00:06,000
+English synthetic caption 3
+
+4
+00:00:06,000 --> 00:00:08,000
+English synthetic caption 4
+
+5
+00:00:08,000 --> 00:00:10,000
+English synthetic caption 5
+
+6
+00:00:10,000 --> 00:00:12,000
+English synthetic caption 6
+
+7
+00:00:12,000 --> 00:00:14,000
+English synthetic caption 7
+
+8
+00:00:14,000 --> 00:00:16,000
+English synthetic caption 8
+
+9
+00:00:16,000 --> 00:00:18,000
+English synthetic caption 9
+
+10
+00:00:18,000 --> 00:00:20,000
+English synthetic caption 10
+
+11
+00:00:20,000 --> 00:00:22,000
+English synthetic caption 11
+
+12
+00:00:22,000 --> 00:00:24,000
+English synthetic caption 12
+
+13
+00:00:24,000 --> 00:00:26,000
+English synthetic caption 13
+
+14
+00:00:26,000 --> 00:00:28,000
+English synthetic caption 14
+
+15
+00:00:28,000 --> 00:00:30,000
+English synthetic caption 15
+
+16
+00:00:30,000 --> 00:00:32,000
+English synthetic caption 16
+
+17
+00:00:32,000 --> 00:00:34,000
+English synthetic caption 17
+
+18
+00:00:34,000 --> 00:00:36,000
+English synthetic caption 18
+
+19
+00:00:36,000 --> 00:00:38,000
+English synthetic caption 19
+
+20
+00:00:38,000 --> 00:00:40,000
+English synthetic caption 20
+
+21
+00:00:40,000 --> 00:00:42,000
+English synthetic caption 21
+
+22
+00:00:42,000 --> 00:00:44,000
+English synthetic caption 22
+
+23
+00:00:44,000 --> 00:00:46,000
+English synthetic caption 23
+
+24
+00:00:46,000 --> 00:00:48,000
+English synthetic caption 24
+
+25
+00:00:48,000 --> 00:00:50,000
+English synthetic caption 25
+
+26
+00:00:50,000 --> 00:00:52,000
+English synthetic caption 26
+
+27
+00:00:52,000 --> 00:00:54,000
+English synthetic caption 27
+
+28
+00:00:54,000 --> 00:00:56,000
+English synthetic caption 28
+
+29
+00:00:56,000 --> 00:00:58,000
+English synthetic caption 29
+
+30
+00:00:58,000 --> 00:01:00,000
+English synthetic caption 30

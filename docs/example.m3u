@@ -1,0 +1,3 @@
+#EXTM3U
+#EXTINF:-1 tvg-id="example-one" group-title="Example" tvg-description="Replace with an authorized HTTPS URL",Example channel
+https://example.invalid/replace-with-your-authorized-stream.m3u8

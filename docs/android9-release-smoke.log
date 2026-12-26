@@ -1,0 +1,23 @@
+PASS installed signed RC SHA256 acb77004b1fca56cb38cf18b7f962727dab86bb2699743d698f8621a58f3bd65
+PASS Android app label Zapper TV
+PASS visible TV directory title Zapper TV
+PASS fresh launch local demo only, no autoplay
+PASS captured actual synthetic video screen zapper-first-launch.png
+PASS actual selected synthetic channel renders
+PASS actual physical OK renders only silent local sample
+PASS captured actual synthetic video screen zapper-local-demo.png
+PASS physical Back fullscreen preserves playback
+PASS persistent mute OSD from remote 0
+PASS captured actual synthetic video screen zapper-mute-osd.png
+PASS unmute OSD disappears, same player
+PASS remote Down opens list without stopping video
+PASS physical Menu opens native dialog
+PASS refresh action is first and remote-focused
+PASS physical Menu refresh updates catalog without media playback
+PASS physical Menu opens native dialog
+PASS refresh action is first and remote-focused
+PASS invalid catalog preserves last-good and current playback
+PASS physical DPAD browse does not start another stream
+PASS ZAPPER_RELEASE_SMOKE_PASS
+ZAPPER_RELEASE_SMOKE_ALL_PASS
+

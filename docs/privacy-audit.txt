@@ -1,0 +1,11 @@
+Release privacy + branding audit: PASS
+Previous neutral candidate: 324 API28 PASS assertions, exact candidate runtime tested.
+Production source diff: only visible application title/dialog title; manifest app label and neutral banner artwork renamed. No other production code changes.
+Original local demo binary matches baseline exactly; zero audio tracks.
+Scanned source texts and production DEX: no private identities, endpoint identifiers, prior package/streams or private signer.
+Production package: org.nativetv.player, API26 minimum, 35 target.
+APK contains one silent synthetic video and no actual feeds, native libraries or private keys.
+Fresh independent candidate signing certificate SHA256: 46a21cdb3f1773cd96f8f2da564b17cf8c9ba71e0c2a372654412d650389e4bf
+GitHub Actions: 0 runs, 0 artifacts; no paid resources.
+APK size: 4637316
+APK SHA256: acb77004b1fca56cb38cf18b7f962727dab86bb2699743d698f8621a58f3bd65

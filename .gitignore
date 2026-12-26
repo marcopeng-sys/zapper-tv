@@ -1,0 +1,9 @@
+/build/
+/dist/
+*.apk
+*.aab
+*.jks
+*.p12
+*.pem
+*.key
+channels.m3u

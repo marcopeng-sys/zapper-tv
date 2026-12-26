@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.nativetv.player.catalogtest" android:versionCode="1" android:versionName="1">
+<uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+<application android:allowBackup="false" android:label="Catalog runtime fixture"><provider android:name=".SlowFixtureProvider" android:authorities="org.nativetv.player.catalogtest.slow" android:exported="true"/></application>
+<instrumentation android:name=".CatalogRuntimeTest" android:targetPackage="org.nativetv.player"/>
+<instrumentation android:name=".ReleaseSmokeTest" android:targetPackage="org.nativetv.player"/></manifest>
